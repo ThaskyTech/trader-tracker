@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Field, PrimaryButton, StylePicker } from '../components/accounts/ui'
 import { inputStyle } from '../components/accounts/styles'
 import WalletCard from '../components/accounts/WalletCard'
@@ -8,15 +8,19 @@ import { CURRENCIES } from '../utils/currency'
 import { parseAmount } from '../utils/tradeForm'
 import { useAccounts } from '../context/AccountsContext'
 import { accountApi } from '../api/client'
+import { startCTraderLogin } from '../utils/ctrader'
 
 // Add-account wizard (D-16): type -> connect (automatic types only) -> details -> verify -> done.
-// Binance, Exness, MT5 and manual accounts can be created. cTrader and IBKR show as
-// coming soon until their adapters exist (D-72); their connect screens are kept for then.
+// Binance, Exness, MT5 and manual accounts can be created; cTrader once the server has
+// its Open API app (D-74). IBKR shows as coming soon until its adapter exists (D-72).
+// cTrader leaves the app to log in, and comes back through /connect/ctrader, which
+// returns here with the picked account in the location state, at the details step.
 export default function AddAccount() {
   const navigate = useNavigate()
-  const [step, setStep] = useState('type')
-  const [provider, setProvider] = useState(null)
-  const [credentials, setCredentials] = useState(null)
+  const { state: returned } = useLocation()
+  const [step, setStep] = useState(returned?.ctrader ? 'details' : 'type')
+  const [provider, setProvider] = useState(returned?.ctrader ? 'CTRADER' : null)
+  const [credentials, setCredentials] = useState(returned?.ctrader ?? null)
   const [details, setDetails] = useState(null)
   const [result, setResult] = useState(null)
 
@@ -84,6 +88,14 @@ export default function AddAccount() {
 // --- Step 1: pick the connection type ---
 
 function TypeStep({ onPick }) {
+  // cTrader needs the server's Open API app (approved by Spotware) before it can work.
+  const [ctraderReady, setCTraderReady] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    accountApi.ctraderStatus().then(({ configured }) => { if (!cancelled) setCTraderReady(configured) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
       <div style={{ color: '#777', fontSize: '12px', lineHeight: 1.5, marginBottom: '4px' }}>
@@ -93,7 +105,7 @@ function TypeStep({ onPick }) {
         const p = PROVIDERS[key]
         const auto = p.sync === 'auto'
         // Shown but not selectable yet, so it's clear they're planned (roadmap 7-8).
-        const available = CREATABLE_PROVIDERS.includes(key)
+        const available = CREATABLE_PROVIDERS.includes(key) && (key !== 'CTRADER' || ctraderReady)
         return (
           <button
             key={key}
@@ -134,7 +146,7 @@ function TypeStep({ onPick }) {
 // --- Step 2: credentials (automatic types) ---
 
 function ConnectStep({ provider, initial, onNext }) {
-  if (provider === 'CTRADER') return <CTraderConnect initial={initial} onNext={onNext} />
+  if (provider === 'CTRADER') return <CTraderConnect />
 
   const fields = PROVIDERS[provider].keyFields
     ?? [{ key: 'token', label: 'FLEX TOKEN', secret: true }, { key: 'queryId', label: 'QUERY ID', numeric: true }]
@@ -146,6 +158,9 @@ function ConnectStep({ provider, initial, onNext }) {
   return <CredentialForm fields={fields} help={help} initial={initial} onNext={onNext} />
 }
 
+// Exness writes account numbers as "#10041234": a pasted # (and spaces) are dropped.
+const cleanValue = (field, value) => field.numeric ? value.replace(/[#\s]/g, '') : value.trim()
+
 function CredentialForm({ fields, help, initial, onNext }) {
   const [values, setValues] = useState(() => initial ?? Object.fromEntries(fields.map(f => [f.key, ''])))
   const [errors, setErrors] = useState({})
@@ -154,20 +169,20 @@ function CredentialForm({ fields, help, initial, onNext }) {
     e.preventDefault()
     const found = {}
     for (const f of fields) {
-      const v = values[f.key].trim()
+      const v = cleanValue(f, values[f.key])
       if (!v) found[f.key] = 'Required.'
       else if (f.numeric && !/^\d+$/.test(v)) found[f.key] = 'Numbers only.'
       else if (!f.numeric && v.length < 12) found[f.key] = 'That looks too short.'
     }
     setErrors(found)
-    if (Object.keys(found).length === 0) onNext(Object.fromEntries(fields.map(f => [f.key, values[f.key].trim()])))
+    if (Object.keys(found).length === 0) onNext(Object.fromEntries(fields.map(f => [f.key, cleanValue(f, values[f.key])])))
   }
 
   return (
     <form onSubmit={submit} noValidate>
       <HelpBox lines={help} />
       {fields.map(f => (
-        <Field key={f.key} label={f.label} htmlFor={f.key} error={errors[f.key]}>
+        <Field key={f.key} label={f.label} htmlFor={f.key} hint={f.hint} error={errors[f.key]}>
           <input
             id={f.key}
             type={f.secret ? 'password' : 'text'}
@@ -188,64 +203,37 @@ function CredentialForm({ fields, help, initial, onNext }) {
   )
 }
 
-// cTrader uses OAuth: the user logs in on Spotware's site and comes back with a token,
-// then picks which trading account this card is for.
-const CTRADER_SAMPLE_ACCOUNTS = [
-  { number: '8820412', broker: 'Pepperstone', type: 'Live', currency: 'USD' },
-  { number: '3105577', broker: 'Pepperstone', type: 'Demo', currency: 'USD' },
-]
+// cTrader uses OAuth (D-74): the user logs in on cTrader's own site, approves view-only
+// access, and returns through /connect/ctrader to pick the account.
+function CTraderConnect() {
+  const [leaving, setLeaving] = useState(false)
+  const [error, setError] = useState(null)
 
-function CTraderConnect({ initial, onNext }) {
-  const [phase, setPhase] = useState(initial ? 'pick' : 'login')
-  const [picked, setPicked] = useState(initial?.number ?? null)
-
-  useEffect(() => {
-    if (phase !== 'redirecting') return
-    const timer = setTimeout(() => setPhase('pick'), 1200)
-    return () => clearTimeout(timer)
-  }, [phase])
-
-  if (phase !== 'pick') {
-    return (
-      <div>
-        <HelpBox lines={[
-          'You log in on cTrader\'s own site, so we never see your cTrader password.',
-          'cTrader then gives us read access to the trading accounts you choose.',
-        ]} />
-        <PrimaryButton onClick={() => setPhase('redirecting')} disabled={phase === 'redirecting'}>
-          {phase === 'redirecting' ? 'OPENING cTRADER LOGIN…' : 'LOG IN WITH cTRADER'}
-        </PrimaryButton>
-      </div>
-    )
+  const login = () => {
+    setLeaving(true)
+    setError(null)
+    startCTraderLogin().catch(err => { setError(err.message); setLeaving(false) })
   }
 
   return (
     <div>
-      <div style={{ color: '#22c55e', fontSize: '12px', marginBottom: '12px' }}>✓ Connected to your cTrader ID</div>
-      <div style={{ color: '#777', fontSize: '12px', marginBottom: '10px' }}>Which trading account is this card for?</div>
-      <div role="radiogroup" style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
-        {CTRADER_SAMPLE_ACCOUNTS.map(a => (
-          <button
-            key={a.number}
-            type="button"
-            role="radio"
-            aria-checked={picked === a.number}
-            onClick={() => setPicked(a.number)}
-            style={{
-              textAlign: 'left', padding: '12px 14px', borderRadius: '10px', cursor: 'pointer', fontFamily: 'monospace',
-              backgroundColor: picked === a.number ? '#16a34a1a' : '#141414',
-              border: `1px solid ${picked === a.number ? '#16a34a88' : '#222'}`, color: '#e5e7eb',
-            }}
-          >
-            <div style={{ fontSize: '13px' }}>{a.broker} · {a.type}</div>
-            <div style={{ color: '#666', fontSize: '11px', marginTop: '3px' }}>#{a.number} · {a.currency}</div>
-          </button>
-        ))}
-      </div>
-      <div style={{ color: '#555', fontSize: '11px', marginBottom: '14px' }}>Want both? Add the other one as its own card afterwards.</div>
-      <PrimaryButton disabled={!picked} onClick={() => onNext(CTRADER_SAMPLE_ACCOUNTS.find(a => a.number === picked))}>CONTINUE</PrimaryButton>
+      <HelpBox lines={[
+        "You log in on cTrader's own site, so the app never sees your cTrader password.",
+        'Approve "Access info on your accounts" only. The app refuses an approval that can trade (D-15).',
+        'You come back here to pick which live account this card is for.',
+      ]} />
+      {error && <div role="alert" style={{ color: '#ef4444', fontSize: '12px', lineHeight: 1.5, marginBottom: '12px' }}>{error}</div>}
+      <PrimaryButton onClick={login} disabled={leaving}>{leaving ? 'OPENING cTRADER LOGIN…' : 'LOG IN WITH cTRADER'}</PrimaryButton>
     </div>
   )
+}
+
+// What the server takes as a synced account's credentials. cTrader's broker name is a
+// separate field, not part of them.
+function syncedCredentials(provider, credentials) {
+  if (provider !== 'CTRADER') return credentials
+  const { connectionId, ctidTraderAccountId, traderLogin } = credentials
+  return { connectionId, ctidTraderAccountId, traderLogin }
 }
 
 // --- Step 3: details ---
@@ -256,16 +244,16 @@ function DetailsStep({ provider, credentials, initial, onNext }) {
   const accounts = loaded ?? []
   const presetBroker = p.broker ?? credentials?.broker ?? ''
   const lockCurrency = provider === 'BINANCE'
-  // Exness says which currency the account is in, and its number is part of the key
-  // step, so neither is asked again here (D-73).
-  const fromExness = provider === 'EXNESS'
+  // Exness and cTrader say which currency the account is in, and its number came with
+  // the key or the login, so neither is asked again here (D-73, D-74).
+  const fromExness = provider === 'EXNESS' || provider === 'CTRADER'
 
   const [form, setForm] = useState(() => initial?.form ?? {
     broker: presetBroker,
     style: null, // no default: how an account is traded is a conscious choice
     category: p.defaultCategory,
     currency: credentials?.currency ?? 'USD',
-    accountNumber: (credentials?.number ?? credentials?.accountId)?.slice(-4) ?? '',
+    accountNumber: (credentials?.traderLogin ?? credentials?.accountId)?.slice(-4) ?? '',
     openingBalance: '',
   })
   const [errors, setErrors] = useState({})
@@ -298,7 +286,7 @@ function DetailsStep({ provider, credentials, initial, onNext }) {
     if (Object.keys(found).length > 0) return
     // A synced account's broker, currency and balance come from the broker itself.
     onNext({ form, draft: p.sync === 'auto'
-      ? { provider, style: form.style, category: form.category, accountNumber: candidate.accountNumber || null, credentials }
+      ? { provider, style: form.style, category: form.category, accountNumber: candidate.accountNumber || null, credentials: syncedCredentials(provider, credentials), ...(provider === 'CTRADER' ? { broker } : {}) }
       : {
         provider, broker, style: form.style, category: form.category, currency: form.currency,
         accountNumber: candidate.accountNumber || null, openingBalance,
@@ -310,8 +298,8 @@ function DetailsStep({ provider, credentials, initial, onNext }) {
       <Field label="BROKER" htmlFor="broker" error={errors.broker}>
         <input
           id="broker" value={form.broker} onChange={e => set('broker', e.target.value)}
-          readOnly={Boolean(p.broker)} list="broker-suggestions" placeholder="Exness" autoComplete="off"
-          style={{ ...inputStyle(errors.broker), opacity: p.broker ? 0.6 : 1 }}
+          readOnly={Boolean(p.broker) || fromExness} list="broker-suggestions" placeholder="Exness" autoComplete="off"
+          style={{ ...inputStyle(errors.broker), opacity: p.broker || fromExness ? 0.6 : 1 }}
         />
         <datalist id="broker-suggestions">{(p.brokerSuggestions ?? []).map(b => <option key={b} value={b} />)}</datalist>
       </Field>

@@ -22,6 +22,7 @@ model User {
   accounts           Account[]
   refreshTokens      RefreshToken[]
   emailVerifications EmailVerification[]
+  brokerConnections  BrokerConnection[]
 
   @@map("users")
 }
@@ -76,6 +77,7 @@ enum TradeSource {
   BINANCE
   PEPPERSTONE
   EXNESS
+  CTRADER
 }
 
 model Trade {
@@ -181,6 +183,10 @@ model Account {
   // never sent to the browser; credentialHint is the masked version that is.
   credentialsEncrypted String?
   credentialHint       String?
+  // cTrader (D-74): one approval per cTrader login, shared by that login's accounts.
+  // Null for brokers whose key sits on the account itself (Binance, Exness).
+  connectionId         String?
+  connection           BrokerConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
   syncStatus           SyncStatus?
   lastSyncedAt         DateTime?
   lastError            String?
@@ -203,7 +209,25 @@ model Account {
   snapshots            BalanceSnapshot[]
 
   @@index([userId])
+  @@index([connectionId])
   @@map("accounts")
+}
+
+// An OAuth approval shared by several accounts (cTrader, D-74). cTrader replaces the
+// refresh token each time it's used and cancels the old one, so the tokens live here
+// once, not copied onto each account. Encrypted like account keys (D-67).
+model BrokerConnection {
+  id                   String          @id @default(uuid())
+  userId               String
+  user                 User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider             AccountProvider
+  credentialsEncrypted String
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  accounts             Account[]
+
+  @@index([userId])
+  @@map("broker_connections")
 }
 
 // Open positions of a synced account (D-64), replaced on every sync. Kept apart from

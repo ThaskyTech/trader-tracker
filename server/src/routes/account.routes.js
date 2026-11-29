@@ -5,12 +5,17 @@ import {
     deleteAccount, listCash, addCash, correctBalance, getEquity,
     replaceCredentials, syncNow, listPositions,
 } from '../controllers/account.controller.js'
+import { ctraderAuthorize, ctraderExchange, ctraderStatus } from '../controllers/ctrader.controller.js'
 
 const router = Router()
 
 // Signed in with a verified email (D-70).
 router.use(requireAuth, requireVerified)
 router.get('/', listAccounts)
+// cTrader's OAuth steps (D-74). Before '/:id' so "ctrader" isn't read as an account id.
+router.get('/ctrader/status', ctraderStatus)
+router.get('/ctrader/authorize', ctraderAuthorize)
+router.post('/ctrader/exchange', ctraderExchange)
 router.post('/', createAccount)
 router.get('/:id', getAccount)
 router.patch('/:id', updateAccount)

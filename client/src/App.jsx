@@ -10,6 +10,7 @@ import AccountDetail from './pages/AccountDetail'
 import Login from './pages/Login'
 import Signup from './pages/Signup'
 import VerifyEmail from './pages/VerifyEmail'
+import ConnectCTrader from './pages/ConnectCTrader'
 import { AuthProvider, useAuth, isUnverified } from './context/AuthContext'
 import { CurrencyProvider } from './context/CurrencyContext'
 import { AccountsProvider } from './context/AccountsContext'
@@ -47,6 +48,8 @@ function AppShell() {
           <Route path="/accounts" element={<ProtectedRoute><Accounts /></ProtectedRoute>} />
           <Route path="/accounts/new" element={<ProtectedRoute><AddAccount /></ProtectedRoute>} />
           <Route path="/accounts/:id" element={<ProtectedRoute><AccountDetail /></ProtectedRoute>} />
+          {/* cTrader's return address (D-74), registered with the app at Spotware. */}
+          <Route path="/connect/ctrader" element={<ProtectedRoute><ConnectCTrader /></ProtectedRoute>} />
           <Route path="/history" element={<ProtectedRoute><History /></ProtectedRoute>} />
           <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />
           <Route path="/login" element={<Login />} />

@@ -7,9 +7,9 @@ import {
 } from '../services/account.service.js'
 import { getRateForDate, toUsd } from '../services/fx.service.js'
 import { KeyRejectedError } from '../services/sync/binance.adapter.js'
-import { adapterFor, describeFailure, isSyncing, syncAccount, syncInBackground } from '../services/sync/sync.service.js'
+import { adapterFor, describeFailure, isSyncing, loadConnection, syncAccount, syncInBackground } from '../services/sync/sync.service.js'
 import { isSyncedProvider, titleClashError } from '../utils/accounts.js'
-import { encryptCredentials, isEncryptionConfigured } from '../utils/secrets.js'
+import { decryptCredentials, encryptCredentials, isEncryptionConfigured } from '../utils/secrets.js'
 import { getLocalParts, lastLocalDays, localMonthRange } from '../utils/time.js'
 import {
     accountQuerySchema, balanceCorrectionSchema, credentialsSchemaFor, cashMovementSchema,
@@ -73,14 +73,37 @@ async function withFigures(userId, accounts, tz){
 // Checks a broker key before anything is saved (D-15, D-67). A problem with the key
 // itself is the user's to fix (400); Binance being unreachable or refusing the
 // server is not (502).
-async function verifyKey(provider, credentials){
+async function verifyKey(provider, credentials, userId){
     if(!isEncryptionConfigured()) throw new HttpError(503, "Broker connections aren't set up on this server yet (ENCRYPTION_KEY is missing).")
+    const adapter = adapterFor(provider)
     try {
-        return await adapterFor(provider).verify(credentials)
+        if(adapter.usesConnection){
+            // cTrader (D-74): the approval must be this user's own.
+            const owned = await prisma.brokerConnection.findFirst({ where: { id: credentials.connectionId, userId, provider } })
+            if(!owned) throw new KeyRejectedError('That cTrader login has expired. Log in with cTrader again.')
+            const { connection, saveConnection } = await loadConnection({ connectionId: owned.id })
+            return await adapter.verify({ credentials, connection, saveConnection })
+        }
+        return await adapter.verify(credentials)
     } catch (err) {
         if(err instanceof KeyRejectedError) throw new HttpError(400, err.message, { credentials: [err.message] })
         throw new HttpError(502, describeFailure(err, provider).message)
     }
+}
+
+// The cTrader account ids already in the user's wallet (archived ones included), so
+// the same account isn't added twice and counted twice in net worth.
+export async function ctraderAccountIds(userId){
+    const rows = await prisma.account.findMany({ where: { userId, provider: 'CTRADER', credentialsEncrypted: { not: null } }, select: { id: true, credentialsEncrypted: true } })
+    const ids = new Map()
+    for(const row of rows){
+        try { ids.set(String(decryptCredentials(row.credentialsEncrypted, row.id).ctidTraderAccountId), row.id) } catch { /* unreadable: ignore */ }
+    }
+    return ids
+}
+
+async function refuseDuplicateCTrader(userId, ctidTraderAccountId){
+    if((await ctraderAccountIds(userId)).has(String(ctidTraderAccountId))) throw new HttpError(400, 'This cTrader account is already in your wallet.')
 }
 
 async function checkTitle(userId, candidate){
@@ -122,10 +145,19 @@ export async function createAccount(req, res){
     const id = crypto.randomUUID()
     let connection = {}
     if(credentials){
-        const verified = await verifyKey(data.provider, credentials)
-        // Exness says which currency the account is in (D-73).
+        if(data.provider === 'CTRADER') await refuseDuplicateCTrader(req.userId, credentials.ctidTraderAccountId)
+        const verified = await verifyKey(data.provider, credentials, req.userId)
+        // Exness and cTrader say which currency the account is in (D-73, D-74).
         if(verified.currency) data.currency = verified.currency
-        connection = { credentialHint: verified.hint, credentialsEncrypted: encryptCredentials(credentials, id) }
+        // cTrader's secret is the shared approval; the account keeps only which account it is.
+        const own = data.provider === 'CTRADER'
+            ? { ctidTraderAccountId: credentials.ctidTraderAccountId, traderLogin: credentials.traderLogin ?? null }
+            : credentials
+        connection = {
+            credentialHint: verified.hint,
+            credentialsEncrypted: encryptCredentials(own, id),
+            ...(data.provider === 'CTRADER' ? { connectionId: credentials.connectionId } : {}),
+        }
     }
 
     const openingDate = new Date()
@@ -155,6 +187,8 @@ export async function replaceCredentials(req, res){
     const { tz } = accountQuerySchema.parse(req.query)
     const existing = await findWritableAccount(req.userId, req.params.id)
     if(!adapterFor(existing.provider)) throw new HttpError(400, "This account doesn't connect with a key.")
+    // cTrader has no key to paste: its accounts reconnect by logging in again (D-74).
+    if(!credentialsSchemaFor(existing.provider)) throw new HttpError(400, 'Log in with cTrader again to reconnect this account.')
     const credentials = credentialsSchemaFor(existing.provider).parse(req.body)
     // A new key must read the same account: the trades and balance history saved so far
     // belong to it. If the old key can't be decrypted, the last 4 digits still must match.

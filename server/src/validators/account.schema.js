@@ -31,10 +31,27 @@ export const exnessCredentialsSchema = z.object({
     gateway: z.string().trim().min(4).max(200).refine(value => {
         try { return new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.includes('.') } catch { return false }
     }, 'Paste the Gateway address from Key Management (for example https://…exness.com).'),
-    accountId: z.string().trim().regex(/^[1-9][0-9]{0,19}$/, 'The account number, digits only.'),
+    // Exness shows it as "#10041234"; the # and spaces are dropped.
+    accountId: z.string().transform(value => value.replace(/[#\s]/g, '')).pipe(
+        z.string().regex(/^[1-9][0-9]{0,19}$/, 'The account number as Exness shows it on the account (#1004…), digits only.'),
+    ),
 })
 
 const CREDENTIAL_SCHEMAS = { BINANCE: binanceCredentialsSchema, EXNESS: exnessCredentialsSchema }
+
+// cTrader (D-74): no key is typed. After the OAuth redirect the user picks one of the
+// approval's live accounts; the server checks the connection is theirs and covers it.
+export const ctraderCredentialsSchema = z.object({
+    connectionId: z.uuid(),
+    ctidTraderAccountId: z.string().regex(/^\d{1,20}$/),
+    traderLogin: z.string().regex(/^\d{1,20}$/).nullable().optional(),
+})
+
+// POST /accounts/ctrader/exchange: what cTrader put on the redirect.
+export const ctraderExchangeSchema = z.object({
+    code: z.string().trim().min(1).max(2000),
+    state: z.string().trim().min(1).max(2000),
+})
 export const credentialsSchemaFor = provider => CREDENTIAL_SCHEMAS[provider] ?? null
 
 const provider = z.enum(PROVIDERS).refine(p => CREATABLE_PROVIDERS.includes(p), {
@@ -74,7 +91,17 @@ const exnessAccountSchema = z.object({
     credentials: exnessCredentialsSchema,
 }).transform(data => ({ ...data, broker: 'Exness', currency: 'USD', openingBalance: 0, accountNumber: data.credentials.accountId.slice(-4) }))
 
-const SCHEMAS_BY_PROVIDER = { BINANCE: binanceAccountSchema, EXNESS: exnessAccountSchema }
+// cTrader (D-74): the broker is the one cTrader names for the account (Pepperstone,
+// IC Markets…); the currency comes from cTrader while verifying (placeholder here).
+const ctraderAccountSchema = z.object({
+    provider: z.literal('CTRADER'),
+    broker: z.string().trim().min(1).max(50),
+    style,
+    category: category.default('FOREX'),
+    credentials: ctraderCredentialsSchema,
+}).transform(data => ({ ...data, currency: 'USD', openingBalance: 0, accountNumber: data.credentials.traderLogin?.slice(-4) ?? null }))
+
+const SCHEMAS_BY_PROVIDER = { BINANCE: binanceAccountSchema, EXNESS: exnessAccountSchema, CTRADER: ctraderAccountSchema }
 
 // POST /accounts. Fields a user may set; anything else (userId, sync status,
 // encrypted credentials, archivedAt, opening rate or USD value) is stripped.

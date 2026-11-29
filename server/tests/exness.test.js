@@ -323,6 +323,10 @@ describe('Exness account validation', () => {
         expect(data).toMatchObject({ provider: 'EXNESS', broker: 'Exness', category: 'FOREX', accountNumber: '6789', openingBalance: 0 })
     })
 
+    it('accepts the account number the way Exness writes it (#1004…)', () => {
+        expect(exnessCredentialsSchema.parse({ ...CREDS, accountId: '#1004 5678' }).accountId).toBe('10045678')
+    })
+
     it('rejects keys that are obviously wrong before asking Exness', () => {
         const issues = exnessCredentialsSchema.safeParse({ apiKey: 'abc', privateKey: 'xyz', gateway: 'nope', accountId: '12a' }).error.issues
         expect([...new Set(issues.map(i => i.path[0]))].sort()).toEqual(['accountId', 'apiKey', 'gateway', 'privateKey'])

@@ -13,6 +13,7 @@ import { parseAmount, toLocalDateString } from '../utils/tradeForm'
 import { useCurrency } from '../context/CurrencyContext'
 import { useAccounts, netWorthOf } from '../context/AccountsContext'
 import { accountApi, tradeApi } from '../api/client'
+import { startCTraderLogin } from '../utils/ctrader'
 
 const TABS = [
   { key: 'overview', label: 'OVERVIEW' },
@@ -35,6 +36,8 @@ export default function AccountDetail() {
   const [tab, setTab] = useState('overview')
   // Replace key: opened from the banner (key rejected) or the Connection tab.
   const [replacingKey, setReplacingKey] = useState(false)
+  // cTrader has no key to paste: it reconnects by logging in again (D-74).
+  const [loginError, setLoginError] = useState(null)
   const account = byId(id)
 
   if (!account) {
@@ -55,12 +58,16 @@ export default function AccountDetail() {
   const archived = Boolean(account.archivedAt)
   const netWorth = netWorthOf(active)
   const share = !archived && netWorth > 0 ? (figures.equity / netWorth) * 100 : undefined
+  const replaceKey = account.provider === 'CTRADER'
+    ? () => { setLoginError(null); startCTraderLogin(account.id).catch(err => setLoginError(err.message)) }
+    : () => setReplacingKey(true)
 
   return (
     <div style={{ paddingBottom: '5.5rem' }}>
       <AccountHeader account={account} title={title} onBack={() => navigate(-1)} />
 
-      <StatusBanner account={account} onRestored={refresh} onReplaceKey={() => setReplacingKey(true)} />
+      <StatusBanner account={account} onRestored={refresh} onReplaceKey={replaceKey} />
+      {loginError && <div role="alert" style={{ color: '#ef4444', fontSize: '12px', lineHeight: 1.5, margin: '0.75rem 1rem 0' }}>{loginError}</div>}
 
       <div role="tablist" style={{ display: 'flex', margin: '0.75rem 1rem 0', borderBottom: '1px solid #1f1f1f' }}>
         {TABS.map(t => (
@@ -83,7 +90,7 @@ export default function AccountDetail() {
 
       {tab === 'overview' && <OverviewTab account={account} figures={figures} share={share} />}
       {tab === 'cash' && <CashTab account={account} figures={figures} onChanged={refresh} />}
-      {tab === 'connection' && <ConnectionTab account={account} title={title} figures={figures} onChanged={refresh} onReplaceKey={() => setReplacingKey(true)} />}
+      {tab === 'connection' && <ConnectionTab account={account} title={title} figures={figures} onChanged={refresh} onReplaceKey={replaceKey} />}
 
       {replacingKey && <ReplaceKeySheet account={account} onClose={() => setReplacingKey(false)} onSaved={refresh} />}
 
@@ -200,7 +207,7 @@ function StatusBanner({ account, onRestored, onReplaceKey }) {
           {account.lastSyncedAt ? `Figures below are from ${timeAgo(account.lastSyncedAt)}.` : 'Nothing has been imported yet.'}
         </div>
         {state === 'RECONNECT' && (
-          <OutlineButton color="#22c55e" onClick={onReplaceKey} style={{ marginTop: '8px' }}>REPLACE KEY</OutlineButton>
+          <OutlineButton color="#22c55e" onClick={onReplaceKey} style={{ marginTop: '8px' }}>{PROVIDERS[account.provider].reconnectLabel ?? 'REPLACE KEY'}</OutlineButton>
         )}
       </Banner>
     )
@@ -640,7 +647,7 @@ function ConnectionTab({ account, title, figures, onChanged, onReplaceKey }) {
                   {syncing || account.syncing ? 'SYNCING…' : 'SYNC NOW'}
                 </OutlineButton>
               )}
-              <OutlineButton onClick={onReplaceKey}>REPLACE KEY</OutlineButton>
+              <OutlineButton onClick={onReplaceKey}>{PROVIDERS[account.provider].reconnectLabel ?? 'REPLACE KEY'}</OutlineButton>
             </div>
             {syncError && <div role="alert" style={{ color: '#ef4444', fontSize: '12px', marginTop: '8px' }}>{syncError}</div>}
           </>
@@ -782,7 +789,7 @@ function ReplaceKeySheet({ account, onClose, onSaved }) {
     setSaving(true)
     setError(null)
     try {
-      await accountApi.replaceKey(account.id, Object.fromEntries(fields.map(f => [f.key, values[f.key].trim()])))
+      await accountApi.replaceKey(account.id, Object.fromEntries(fields.map(f => [f.key, f.numeric ? values[f.key].replace(/[#\s]/g, '') : values[f.key].trim()])))
       await onSaved()
       onClose()
     } catch (err) {
@@ -801,7 +808,7 @@ function ReplaceKeySheet({ account, onClose, onSaved }) {
         {fields.map((f, i) => {
           const last = i === fields.length - 1
           return (
-            <Field key={f.key} label={f.label} htmlFor={`replace-${f.key}`} error={last ? error : undefined}>
+            <Field key={f.key} label={f.label} htmlFor={`replace-${f.key}`} hint={f.hint} error={last ? error : undefined}>
               <input id={`replace-${f.key}`} type={f.secret ? 'password' : 'text'} inputMode={f.numeric ? 'numeric' : undefined}
                 placeholder={f.placeholder} value={values[f.key]}
                 onChange={e => { const value = e.target.value; setValues(v => ({ ...v, [f.key]: value })); setError(null) }}

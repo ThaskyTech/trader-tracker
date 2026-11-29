@@ -186,4 +186,9 @@ export const accountApi = {
     syncNow: (id) => api.post(accountPath(id, `/sync${query({})}`)),
     // The broker's key fields (PROVIDERS[...].keyFields): checked by the server before it's saved (D-67)
     replaceKey: (id, credentials) => api.post(accountPath(id, `/credentials${query({})}`), credentials),
+    // cTrader's OAuth (D-74): whether the server has its app, the sign-in link (for a
+    // reconnect, the account's id), and the code exchange after cTrader sends the user back.
+    ctraderStatus: () => api.get('/accounts/ctrader/status'),
+    ctraderAuthorize: (accountId) => api.get(`/accounts/ctrader/authorize${accountId ? `?account=${encodeURIComponent(accountId)}` : ''}`),
+    ctraderExchange: (code, state) => api.post('/accounts/ctrader/exchange', { code, state }),
 }

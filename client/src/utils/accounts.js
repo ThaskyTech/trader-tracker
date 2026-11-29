@@ -104,7 +104,9 @@ export const PROVIDERS = {
       { key: 'apiKey', label: 'KEY ID', placeholder: 'exnsk-…' },
       { key: 'privateKey', label: 'PRIVATE KEY', secret: true },
       { key: 'gateway', label: 'GATEWAY ADDRESS', placeholder: 'https://…' },
-      { key: 'accountId', label: 'ACCOUNT NUMBER', numeric: true },
+      // Exness shows it with a # in front ("#1004…"); the # can be pasted along with it.
+      { key: 'accountId', label: 'ACCOUNT NUMBER', numeric: true, placeholder: '#1004…',
+        hint: 'The number Exness shows on the account itself in your Personal Area, starting with #. Not the key ID or the account name.' },
     ],
     importNote: 'Importing the history Exness still holds',
   },
@@ -117,7 +119,10 @@ export const PROVIDERS = {
     sync: 'auto',
     method: 'Log in with cTrader',
     freshness: 'Every ~10 min',
-    blurb: 'Balance, open positions and closed trades.',
+    blurb: 'Pepperstone, IC Markets and other cTrader brokers: balance, open positions, closed trades, deposits and withdrawals.',
+    importNote: 'Importing your cTrader history',
+    // No key to paste: the account reconnects by logging in with cTrader again (D-74).
+    reconnectLabel: 'LOG IN WITH cTRADER',
   },
   IBKR: {
     label: 'Interactive Brokers',

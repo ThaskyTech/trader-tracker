@@ -7,7 +7,9 @@ export const STYLES = ['BOT', 'SCALPING', 'DAY', 'SWING', 'LONG_TERM']
 
 // What can be added today. cTrader and IBKR need their sync adapters first (roadmap 8),
 // so creating one would give an account that can never update.
-export const CREATABLE_PROVIDERS = ['BINANCE', 'EXNESS', 'MT5', 'MANUAL']
+// cTrader can be created once the server has its Open API app (D-74): the wizard asks
+// GET /accounts/ctrader/status before offering it.
+export const CREATABLE_PROVIDERS = ['BINANCE', 'EXNESS', 'CTRADER', 'MT5', 'MANUAL']
 
 // Providers whose figures come from the broker (D-12). Their trades are read-only
 // except notes, and they take no hand-entered trades, cash or corrections (D-63).

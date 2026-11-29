@@ -1,15 +1,16 @@
 import prisma from '../../config/db.js'
 import { notifyUser } from '../../sockets/index.js'
-import { decryptCredentials } from '../../utils/secrets.js'
+import { decryptCredentials, encryptCredentials } from '../../utils/secrets.js'
 import { getRateForDate, toUsd } from '../fx.service.js'
 import { binanceAdapter } from './binance.adapter.js'
 import { exnessAdapter } from './exness.adapter.js'
+import { ctraderAdapter } from './ctrader.adapter.js'
 
 // Runs one account's sync and saves the result (D-64, D-65). The scheduler calls it
 // every ~10 minutes; "Sync now" and connecting an account call it directly.
 
-const ADAPTERS = { BINANCE: binanceAdapter, EXNESS: exnessAdapter }
-const BROKER_NAMES = { BINANCE: 'Binance', EXNESS: 'Exness' }
+const ADAPTERS = { BINANCE: binanceAdapter, EXNESS: exnessAdapter, CTRADER: ctraderAdapter }
+const BROKER_NAMES = { BINANCE: 'Binance', EXNESS: 'Exness', CTRADER: 'cTrader' }
 export const adapterFor = provider => ADAPTERS[provider] ?? null
 export const SYNCABLE_PROVIDERS = Object.keys(ADAPTERS)
 
@@ -37,6 +38,8 @@ export function describeFailure(err, provider = 'BINANCE'){
     switch(err.kind){
         case 'AUTH': return { status: 'RECONNECT', message: `${broker} rejected the key: it may have expired, been deleted or lost a permission. Replace the key to reconnect.` }
         case 'CREDENTIALS': return { status: 'RECONNECT', message: "The stored key can't be read (the server's ENCRYPTION_KEY changed). Replace the key to reconnect." }
+        // The server's own setup, not the user's key: keep retrying, and say what's missing.
+        case 'CONFIG': return { status: 'ERROR', message: `${err.message} It will retry automatically.` }
         case 'LOCATION': return { status: 'ERROR', message: "Binance refused the server's location (it blocks some countries, including the US). The server's hosting region needs to change." }
         case 'RATE_LIMIT': return { status: 'ERROR', message: `${broker} asked the app to slow down. It will retry automatically.` }
         case 'NETWORK': return { status: 'ERROR', message: `${err.message} It will retry automatically.` }
@@ -55,6 +58,10 @@ async function saveResult(account, result, now){
     const rate = await getRateForDate(result.currency, new Date(now))
     const usd = amount => toUsd(amount, rate)
     const balanceUsd = usd(result.balance)
+    // Adapters that report floating P&L in the account currency leave its USD value to here.
+    const positions = result.positions.map(p => p.unrealizedPnlUsd === undefined
+        ? { ...p, unrealizedPnlUsd: p.unrealizedPnl == null ? null : usd(p.unrealizedPnl) }
+        : p)
     const floatingUsd = usd(result.floating)
 
     const trades = []
@@ -96,7 +103,7 @@ async function saveResult(account, result, now){
         prisma.trade.createMany({ data: trades, skipDuplicates: true }),
         prisma.cashMovement.createMany({ data: cash, skipDuplicates: true }),
         prisma.position.deleteMany({ where: { accountId: account.id } }),
-        prisma.position.createMany({ data: result.positions.map(p => ({ ...p, accountId: account.id })) }),
+        prisma.position.createMany({ data: positions.map(p => ({ ...p, accountId: account.id })) }),
         ...(result.history ? [prisma.balanceSnapshot.createMany({
             data: result.history.map(day => ({
                 accountId: account.id, date: new Date(day.date), balanceUsd: usd(day.balanceUsd),
@@ -127,6 +134,22 @@ async function saveResult(account, result, now){
     return { newTrades: trades.length }
 }
 
+// The shared approval of an account that has one, decrypted, with a way to save renewed
+// tokens. { connection: null } for accounts that carry their own key.
+export async function loadConnection(account){
+    if(!account.connectionId) return { connection: null, saveConnection: null }
+    const row = await prisma.brokerConnection.findUnique({ where: { id: account.connectionId } })
+    if(!row) return { connection: null, saveConnection: null }
+    let credentials
+    try {
+        credentials = decryptCredentials(row.credentialsEncrypted, row.id)
+    } catch (err) {
+        throw Object.assign(new Error(err.message), { kind: 'CREDENTIALS' })
+    }
+    const saveConnection = next => prisma.brokerConnection.update({ where: { id: row.id }, data: { credentialsEncrypted: encryptCredentials(next, row.id) } })
+    return { connection: { id: row.id, credentials }, saveConnection }
+}
+
 // Syncs one account. Never throws: the outcome is saved on the account (D-14) and
 // returned as { ok, kind?, skipped? }. The user's open screens are told either way.
 export async function syncAccount(accountId, { now = Date.now(), deps } = {}){
@@ -145,7 +168,10 @@ export async function syncAccount(accountId, { now = Date.now(), deps } = {}){
             throw Object.assign(new Error(err.message), { kind: 'CREDENTIALS' })
         }
 
-        const result = await adapter.sync({ credentials, cursor: account.syncCursor, currency: account.currency, now }, deps)
+        // cTrader: the approval is shared by a login's accounts (D-74). Renewed tokens are
+        // saved at once, because renewing cancels the old ones.
+        const { connection, saveConnection } = await loadConnection(account)
+        const result = await adapter.sync({ credentials, connection, saveConnection, cursor: account.syncCursor, currency: account.currency, now }, deps)
         if(result.mismatches.length) console.warn(`Sync ${account.id}: position mismatch on ${result.mismatches.join(', ')}; tracks reset.`)
         const saved = await saveResult(account, result, now)
         failures.delete(accountId)
