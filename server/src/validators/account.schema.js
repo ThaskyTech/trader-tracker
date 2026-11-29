@@ -19,6 +19,24 @@ const category = z.enum(CATEGORIES)
 const apiKeyPart = z.string().trim().min(20).max(128).regex(/^[A-Za-z0-9]+$/, 'Letters and digits only. Copy it again from Binance.')
 export const binanceCredentialsSchema = z.object({ apiKey: apiKeyPart, apiSecret: apiKeyPart })
 
+// An Exness Trader API key (D-73): its ID, its private key (128 hex characters, or a
+// PEM if the user made their own key pair), the Gateway address shown in Key
+// Management, and the account number it should read. Exness checks them when verifying.
+export const exnessCredentialsSchema = z.object({
+    apiKey: z.string().trim().min(8).max(200).regex(/^exnsk-[A-Za-z0-9_.-]+$/, 'The key ID starts with "exnsk-". Copy it again from Exness.'),
+    privateKey: z.string().trim().max(1000).refine(
+        value => /^[0-9a-fA-F]{128}$/.test(value) || value.startsWith('-----BEGIN PRIVATE KEY-----'),
+        'The private key should be 128 letters and digits (0-9, a-f). Copy it again from Exness.',
+    ),
+    gateway: z.string().trim().min(4).max(200).refine(value => {
+        try { return new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.includes('.') } catch { return false }
+    }, 'Paste the Gateway address from Key Management (for example https://…exness.com).'),
+    accountId: z.string().trim().regex(/^[1-9][0-9]{0,19}$/, 'The account number, digits only.'),
+})
+
+const CREDENTIAL_SCHEMAS = { BINANCE: binanceCredentialsSchema, EXNESS: exnessCredentialsSchema }
+export const credentialsSchemaFor = provider => CREDENTIAL_SCHEMAS[provider] ?? null
+
 const provider = z.enum(PROVIDERS).refine(p => CREATABLE_PROVIDERS.includes(p), {
     message: "Syncing this type of account isn't available yet. Add it as MT5 or Other (manual) for now.",
 })
@@ -46,11 +64,23 @@ const binanceAccountSchema = z.object({
     credentials: binanceCredentialsSchema,
 }).transform(data => ({ ...data, broker: 'Binance', currency: 'USD', openingBalance: 0 }))
 
+// Exness (D-73): the broker is Exness, and the currency comes from Exness while the key
+// is verified (the placeholder here is replaced). The last 4 digits of the account
+// number are kept for the title rule (D-47).
+const exnessAccountSchema = z.object({
+    provider: z.literal('EXNESS'),
+    style,
+    category: category.default('FOREX'),
+    credentials: exnessCredentialsSchema,
+}).transform(data => ({ ...data, broker: 'Exness', currency: 'USD', openingBalance: 0, accountNumber: data.credentials.accountId.slice(-4) }))
+
+const SCHEMAS_BY_PROVIDER = { BINANCE: binanceAccountSchema, EXNESS: exnessAccountSchema }
+
 // POST /accounts. Fields a user may set; anything else (userId, sync status,
 // encrypted credentials, archivedAt, opening rate or USD value) is stripped.
 // The provider is checked first so an unsupported one gets a clear message.
 export const createAccountSchema = z.object({ provider }).loose().transform((data, ctx) => {
-    const result = (data.provider === 'BINANCE' ? binanceAccountSchema : manualAccountSchema).safeParse(data)
+    const result = (SCHEMAS_BY_PROVIDER[data.provider] ?? manualAccountSchema).safeParse(data)
     if(!result.success){
         for(const issue of result.error.issues) ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path })
         return z.NEVER

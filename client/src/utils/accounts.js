@@ -54,7 +54,7 @@ export function accountTitle(account, accounts = []){
 //   sync: 'manual' -> the user logs trades and cash movements; balance is calculated (D-19)
 // What can be added today (matches the server). cTrader and IBKR need their adapters
 // first (roadmap 8); until then the wizard shows them as coming soon.
-export const CREATABLE_PROVIDERS = ['BINANCE', 'MT5', 'MANUAL']
+export const CREATABLE_PROVIDERS = ['BINANCE', 'EXNESS', 'MT5', 'MANUAL']
 
 export const PROVIDERS = {
   // platform: short name shown on the card's second line. null where the platform IS
@@ -75,6 +75,38 @@ export const PROVIDERS = {
       'Leave only "Enable Reading" ticked. The app checks this and refuses keys that can trade, transfer or withdraw (D-15).',
       "Leave the IP restriction off: the server has no fixed address, and a read-only key can't move money.",
     ],
+    // What the key step asks for, when adding and when replacing the key.
+    keyFields: [
+      { key: 'apiKey', label: 'API KEY' },
+      { key: 'apiSecret', label: 'SECRET KEY', secret: true },
+    ],
+    // Shown while the first import runs.
+    importNote: 'Importing the last 3 months of trades and transfers',
+  },
+  // Accounts on the Exness platform itself, through the Exness Trader API (D-73).
+  // MT4/MT5 accounts at Exness can't have API keys: they're added as MT5 below.
+  EXNESS: {
+    label: 'Exness',
+    platform: null,
+    broker: 'Exness',
+    defaultCategory: 'FOREX',
+    sync: 'auto',
+    method: 'Read-only API key',
+    freshness: 'Every ~10 min',
+    blurb: 'Accounts on the Exness platform (not MT4/MT5): balance, open positions, closed trades, deposits and withdrawals.',
+    keySteps: [
+      'In your Exness Personal Area: API → Key Management → New API key.',
+      'Scopes: tick Trading → Read-only and select this account. Leave Partnership and Transfers unticked. Exness has no way for the app to check this, so it relies on you (D-73).',
+      'Leave allowed IPs empty (the server has no fixed address) and pick the latest expiry date. When the key expires, the account asks for a new one.',
+      'Copy the key ID (exnsk-…), the private key, and the Gateway address from the DNS widget.',
+    ],
+    keyFields: [
+      { key: 'apiKey', label: 'KEY ID', placeholder: 'exnsk-…' },
+      { key: 'privateKey', label: 'PRIVATE KEY', secret: true },
+      { key: 'gateway', label: 'GATEWAY ADDRESS', placeholder: 'https://…' },
+      { key: 'accountId', label: 'ACCOUNT NUMBER', numeric: true },
+    ],
+    importNote: 'Importing the history Exness still holds',
   },
   CTRADER: {
     label: 'cTrader',
@@ -131,7 +163,7 @@ export const isAutoSync = account => PROVIDERS[account.provider]?.sync === 'auto
 
 // How long before an automatic account's figures count as stale (D-14). IBKR only
 // syncs daily, so it gets a longer allowance than the ~10 minute brokers.
-const STALE_AFTER_MS = { BINANCE: 30 * 60e3, CTRADER: 30 * 60e3, IBKR: 36 * 3600e3 }
+const STALE_AFTER_MS = { BINANCE: 30 * 60e3, EXNESS: 30 * 60e3, CTRADER: 30 * 60e3, IBKR: 36 * 3600e3 }
 
 // One status per account, so the card, list and detail page all agree.
 //   SYNCING (the server is syncing it right now, e.g. the first import) | OK | STALE |

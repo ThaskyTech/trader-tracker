@@ -75,6 +75,7 @@ enum TradeSource {
   METAAPI
   BINANCE
   PEPPERSTONE
+  EXNESS
 }
 
 model Trade {
@@ -126,6 +127,7 @@ model Trade {
 // created until their adapters exist (roadmap 8). They're here so the list matches the client.
 enum AccountProvider {
   BINANCE
+  EXNESS
   CTRADER
   IBKR
   MT5
@@ -215,10 +217,11 @@ model Position {
   quantity         Decimal   @db.Decimal(20, 8)
   entryPrice       Decimal   @db.Decimal(20, 8)
   markPrice        Decimal?  @db.Decimal(20, 8)
-  // Floating P&L, native and USD (D-22).
-  unrealizedPnl    Decimal   @db.Decimal(20, 8)
+  // Floating P&L, native and USD (D-22). Empty when the broker doesn't report it per
+  // position (Exness, D-73): the account's total floating P&L is still known.
+  unrealizedPnl    Decimal?  @db.Decimal(20, 8)
   currency         Currency
-  unrealizedPnlUsd Decimal   @db.Decimal(20, 8)
+  unrealizedPnlUsd Decimal?  @db.Decimal(20, 8)
   // When the current round trip started, if the sync saw it start (D-60).
   openedAt         DateTime?
   updatedAt        DateTime  @updatedAt

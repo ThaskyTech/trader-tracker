@@ -10,8 +10,8 @@ import { useAccounts } from '../context/AccountsContext'
 import { accountApi } from '../api/client'
 
 // Add-account wizard (D-16): type -> connect (automatic types only) -> details -> verify -> done.
-// Binance, MT5 and manual accounts can be created. cTrader and IBKR show as coming soon
-// until their adapters exist (roadmap 8); their connect screens are kept for then.
+// Binance, Exness, MT5 and manual accounts can be created. cTrader and IBKR show as
+// coming soon until their adapters exist (D-72); their connect screens are kept for then.
 export default function AddAccount() {
   const navigate = useNavigate()
   const [step, setStep] = useState('type')
@@ -136,10 +136,9 @@ function TypeStep({ onPick }) {
 function ConnectStep({ provider, initial, onNext }) {
   if (provider === 'CTRADER') return <CTraderConnect initial={initial} onNext={onNext} />
 
-  const fields = provider === 'BINANCE'
-    ? [{ key: 'apiKey', label: 'API KEY' }, { key: 'apiSecret', label: 'SECRET KEY', secret: true }]
-    : [{ key: 'token', label: 'FLEX TOKEN', secret: true }, { key: 'queryId', label: 'QUERY ID', numeric: true }]
-  const help = provider === 'BINANCE' ? PROVIDERS.BINANCE.keySteps : [
+  const fields = PROVIDERS[provider].keyFields
+    ?? [{ key: 'token', label: 'FLEX TOKEN', secret: true }, { key: 'queryId', label: 'QUERY ID', numeric: true }]
+  const help = PROVIDERS[provider].keySteps ?? [
     'In IBKR Client Portal: Settings → Flex Web Service → generate a token.',
     'Reports → Flex Queries: create an Activity query with Trades, Open Positions and Cash Transactions, and copy its Query ID.',
     'The token is read-only and lasts up to a year. We remind you before it expires.',
@@ -175,6 +174,7 @@ function CredentialForm({ fields, help, initial, onNext }) {
             inputMode={f.numeric ? 'numeric' : undefined}
             autoComplete="off" spellCheck={false} autoCapitalize="none"
             value={values[f.key]}
+            placeholder={f.placeholder}
             onChange={e => setValues(v => ({ ...v, [f.key]: e.target.value }))}
             style={inputStyle(errors[f.key])}
           />
@@ -256,13 +256,16 @@ function DetailsStep({ provider, credentials, initial, onNext }) {
   const accounts = loaded ?? []
   const presetBroker = p.broker ?? credentials?.broker ?? ''
   const lockCurrency = provider === 'BINANCE'
+  // Exness says which currency the account is in, and its number is part of the key
+  // step, so neither is asked again here (D-73).
+  const fromExness = provider === 'EXNESS'
 
   const [form, setForm] = useState(() => initial?.form ?? {
     broker: presetBroker,
     style: null, // no default: how an account is traded is a conscious choice
     category: p.defaultCategory,
     currency: credentials?.currency ?? 'USD',
-    accountNumber: credentials?.number?.slice(-4) ?? '',
+    accountNumber: (credentials?.number ?? credentials?.accountId)?.slice(-4) ?? '',
     openingBalance: '',
   })
   const [errors, setErrors] = useState({})
@@ -341,19 +344,26 @@ function DetailsStep({ provider, credentials, initial, onNext }) {
         </div>
       </Field>
 
-      <Field label="ACCOUNT CURRENCY" htmlFor="currency"
-        hint={lockCurrency ? 'Futures are USDT-margined, and USDT counts as USD (D-26).' : 'The currency your broker reports this account in.'}>
-        <select id="currency" value={form.currency} disabled={lockCurrency} onChange={e => set('currency', e.target.value)}
-          style={{ ...inputStyle(false), cursor: 'pointer', opacity: lockCurrency ? 0.6 : 1 }}>
-          {CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.code} {c.symbol}</option>)}
-        </select>
-      </Field>
+      {!fromExness && (
+        <Field label="ACCOUNT CURRENCY" htmlFor="currency"
+          hint={lockCurrency ? 'Futures are USDT-margined, and USDT counts as USD (D-26).' : 'The currency your broker reports this account in.'}>
+          <select id="currency" value={form.currency} disabled={lockCurrency} onChange={e => set('currency', e.target.value)}
+            style={{ ...inputStyle(false), cursor: 'pointer', opacity: lockCurrency ? 0.6 : 1 }}>
+            {CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.code} {c.symbol}</option>)}
+          </select>
+        </Field>
+      )}
 
-      <Field label="ACCOUNT NUMBER · LAST 4 DIGITS" htmlFor="accountNumber" error={errors.accountNumber}
-        hint={`Optional. Lets you match the card to your login, and is required if you have two ${candidate.broker || 'same-broker'} accounts with the same style.`}>
-        <input id="accountNumber" value={form.accountNumber} onChange={e => set('accountNumber', e.target.value.replace(/\D/g, ''))}
-          inputMode="numeric" maxLength={4} placeholder="1093" autoComplete="off" style={inputStyle(errors.accountNumber)} />
-      </Field>
+      {fromExness ? (
+        // Only a clash with another Exness account of the same style can go wrong here.
+        errors.accountNumber && <div role="alert" style={{ color: '#ef4444', fontSize: '12px', lineHeight: 1.5, marginBottom: '14px' }}>{errors.accountNumber}</div>
+      ) : (
+        <Field label="ACCOUNT NUMBER · LAST 4 DIGITS" htmlFor="accountNumber" error={errors.accountNumber}
+          hint={`Optional. Lets you match the card to your login, and is required if you have two ${candidate.broker || 'same-broker'} accounts with the same style.`}>
+          <input id="accountNumber" value={form.accountNumber} onChange={e => set('accountNumber', e.target.value.replace(/\D/g, ''))}
+            inputMode="numeric" maxLength={4} placeholder="1093" autoComplete="off" style={inputStyle(errors.accountNumber)} />
+        </Field>
+      )}
 
       {p.sync === 'manual' && (
         <Field label="BALANCE TODAY" htmlFor="openingBalance" error={errors.openingBalance}
@@ -431,7 +441,7 @@ function DoneStep({ result }) {
         {!synced
           ? 'Log trades and deposits/withdrawals against it, and its balance keeps itself up to date.'
           : account.syncing
-            ? `Importing the last 3 months of trades and transfers from ${account.broker}. The card fills in when it's done, then it syncs every 10 minutes.`
+            ? `${PROVIDERS[account.provider].importNote} from ${account.broker}. The card fills in when it's done, then it syncs every 10 minutes.`
             : `It syncs with ${account.broker} every 10 minutes.`}
       </div>
       <PrimaryButton onClick={() => navigate(`/accounts/${account.id}`, { replace: true })}>VIEW ACCOUNT</PrimaryButton>

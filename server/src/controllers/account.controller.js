@@ -12,7 +12,7 @@ import { isSyncedProvider, titleClashError } from '../utils/accounts.js'
 import { encryptCredentials, isEncryptionConfigured } from '../utils/secrets.js'
 import { getLocalParts, lastLocalDays, localMonthRange } from '../utils/time.js'
 import {
-    accountQuerySchema, balanceCorrectionSchema, binanceCredentialsSchema, cashMovementSchema,
+    accountQuerySchema, balanceCorrectionSchema, credentialsSchemaFor, cashMovementSchema,
     createAccountSchema, equityQuerySchema, updateAccountSchema,
 } from '../validators/account.schema.js'
 
@@ -79,7 +79,7 @@ async function verifyKey(provider, credentials){
         return await adapterFor(provider).verify(credentials)
     } catch (err) {
         if(err instanceof KeyRejectedError) throw new HttpError(400, err.message, { credentials: [err.message] })
-        throw new HttpError(502, describeFailure(err).message)
+        throw new HttpError(502, describeFailure(err, provider).message)
     }
 }
 
@@ -120,10 +120,13 @@ export async function createAccount(req, res){
 
     // The id is made here so the encrypted key can be bound to it (utils/secrets.js).
     const id = crypto.randomUUID()
-    const connection = credentials ? {
-        credentialHint: (await verifyKey(data.provider, credentials)).hint,
-        credentialsEncrypted: encryptCredentials(credentials, id),
-    } : {}
+    let connection = {}
+    if(credentials){
+        const verified = await verifyKey(data.provider, credentials)
+        // Exness says which currency the account is in (D-73).
+        if(verified.currency) data.currency = verified.currency
+        connection = { credentialHint: verified.hint, credentialsEncrypted: encryptCredentials(credentials, id) }
+    }
 
     const openingDate = new Date()
     const openingFxRate = await getRateForDate(data.currency, openingDate)
@@ -152,7 +155,12 @@ export async function replaceCredentials(req, res){
     const { tz } = accountQuerySchema.parse(req.query)
     const existing = await findWritableAccount(req.userId, req.params.id)
     if(!adapterFor(existing.provider)) throw new HttpError(400, "This account doesn't connect with a key.")
-    const credentials = binanceCredentialsSchema.parse(req.body)
+    const credentials = credentialsSchemaFor(existing.provider).parse(req.body)
+    // A new key must read the same account: the trades and balance history saved so far
+    // belong to it. If the old key can't be decrypted, the last 4 digits still must match.
+    if(existing.provider === 'EXNESS' && existing.accountNumber && credentials.accountId.slice(-4) !== existing.accountNumber){
+        throw new HttpError(400, `This account's number ends in ${existing.accountNumber}. Use a key for that same Exness account.`, { accountId: ['A different account.'] })
+    }
     const { hint } = await verifyKey(existing.provider, credentials)
 
     const account = await prisma.account.update({

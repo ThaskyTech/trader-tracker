@@ -184,6 +184,6 @@ export const accountApi = {
     // Synced accounts (D-64, D-65)
     positions: (id) => api.get(accountPath(id, '/positions')),
     syncNow: (id) => api.post(accountPath(id, `/sync${query({})}`)),
-    // { apiKey, apiSecret }: checked by the server before it's saved (D-67)
+    // The broker's key fields (PROVIDERS[...].keyFields): checked by the server before it's saved (D-67)
     replaceKey: (id, credentials) => api.post(accountPath(id, `/credentials${query({})}`), credentials),
 }

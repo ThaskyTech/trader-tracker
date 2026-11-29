@@ -21,7 +21,7 @@ function EmptyWallet({ hasArchived, onAdd }) {
       <div style={{ color: '#666', fontSize: '12px', lineHeight: 1.6, marginBottom: '18px' }}>
         {hasArchived
           ? 'Restore one from the archived list below, or add a new one.'
-          : 'Connect Binance, cTrader or IBKR, or track any broker by hand. Your net worth is the total of your accounts.'}
+          : 'Connect Binance or Exness, or track any broker by hand. Your net worth is the total of your accounts.'}
       </div>
       <OutlineButton color="#22c55e" onClick={onAdd} style={{ padding: '10px 20px' }}>+ ADD ACCOUNT</OutlineButton>
     </div>

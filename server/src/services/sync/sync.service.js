@@ -3,11 +3,13 @@ import { notifyUser } from '../../sockets/index.js'
 import { decryptCredentials } from '../../utils/secrets.js'
 import { getRateForDate, toUsd } from '../fx.service.js'
 import { binanceAdapter } from './binance.adapter.js'
+import { exnessAdapter } from './exness.adapter.js'
 
 // Runs one account's sync and saves the result (D-64, D-65). The scheduler calls it
 // every ~10 minutes; "Sync now" and connecting an account call it directly.
 
-const ADAPTERS = { BINANCE: binanceAdapter }
+const ADAPTERS = { BINANCE: binanceAdapter, EXNESS: exnessAdapter }
+const BROKER_NAMES = { BINANCE: 'Binance', EXNESS: 'Exness' }
 export const adapterFor = provider => ADAPTERS[provider] ?? null
 export const SYNCABLE_PROVIDERS = Object.keys(ADAPTERS)
 
@@ -30,12 +32,13 @@ export function backoffDelay(count){
 
 // What went wrong, in words for the account page, and what it does to the account:
 // RECONNECT stops syncing until the key is replaced; ERROR keeps retrying.
-export function describeFailure(err){
+export function describeFailure(err, provider = 'BINANCE'){
+    const broker = BROKER_NAMES[provider] ?? 'The broker'
     switch(err.kind){
-        case 'AUTH': return { status: 'RECONNECT', message: 'Binance rejected the key: it may have been deleted or lost a permission. Replace the key to reconnect.' }
+        case 'AUTH': return { status: 'RECONNECT', message: `${broker} rejected the key: it may have expired, been deleted or lost a permission. Replace the key to reconnect.` }
         case 'CREDENTIALS': return { status: 'RECONNECT', message: "The stored key can't be read (the server's ENCRYPTION_KEY changed). Replace the key to reconnect." }
         case 'LOCATION': return { status: 'ERROR', message: "Binance refused the server's location (it blocks some countries, including the US). The server's hosting region needs to change." }
-        case 'RATE_LIMIT': return { status: 'ERROR', message: 'Binance asked the app to slow down. It will retry automatically.' }
+        case 'RATE_LIMIT': return { status: 'ERROR', message: `${broker} asked the app to slow down. It will retry automatically.` }
         case 'NETWORK': return { status: 'ERROR', message: `${err.message} It will retry automatically.` }
         default: return { status: 'ERROR', message: `Sync failed: ${String(err.message).slice(0, 200)}` }
     }
@@ -142,14 +145,14 @@ export async function syncAccount(accountId, { now = Date.now(), deps } = {}){
             throw Object.assign(new Error(err.message), { kind: 'CREDENTIALS' })
         }
 
-        const result = await adapter.sync({ credentials, cursor: account.syncCursor, now }, deps)
+        const result = await adapter.sync({ credentials, cursor: account.syncCursor, currency: account.currency, now }, deps)
         if(result.mismatches.length) console.warn(`Sync ${account.id}: position mismatch on ${result.mismatches.join(', ')}; tracks reset.`)
         const saved = await saveResult(account, result, now)
         failures.delete(accountId)
         return { ok: true, ...saved }
     } catch (err) {
         if(!account) throw err // the database itself failed: nothing to record it on
-        const { status, message } = describeFailure(err)
+        const { status, message } = describeFailure(err, account.provider)
         const count = (failures.get(accountId)?.count ?? 0) + 1
         failures.set(accountId, { count, nextAt: now + backoffDelay(count) })
         console.error(`Sync ${account.id} (${account.provider}) failed:`, err.kind ?? '', err.message)

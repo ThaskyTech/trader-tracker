@@ -189,7 +189,7 @@ function StatusBanner({ account, onRestored, onReplaceKey }) {
   }
   if (state === 'SYNCING' && !account.lastSyncedAt) {
     // The first import (D-62): the figures below are all zero until it lands.
-    return <Banner color="#9ca3af">Importing the last 3 months from {account.broker}. This page fills in when it's done, usually within a minute.</Banner>
+    return <Banner color="#9ca3af">{PROVIDERS[account.provider].importNote} from {account.broker}. This page fills in when it's done, usually within a minute.</Banner>
   }
   if (state === 'ERROR' || state === 'RECONNECT') {
     // RECONNECT won't retry on its own (D-65), so it offers the fix; ERROR retries itself.
@@ -397,9 +397,13 @@ function Positions({ account, version }) {
               {p.quantity} {account.category === 'CRYPTO' ? p.symbol.replace(/(USDT|USDC)$/, '') : 'lots'} · {p.entryPrice}{p.markPrice != null && ` → ${p.markPrice}`}
             </div>
           </div>
-          <div style={{ color: p.unrealizedPnlUsd >= 0 ? '#22c55e' : '#ef4444', fontSize: '13px', flexShrink: 0 }}>
-            {formatUsd(p.unrealizedPnlUsd, { signed: true })}
-          </div>
+          {/* Exness doesn't report it per position (D-73): the slot stays empty, and the
+              account's total floating P/L is shown above. */}
+          {p.unrealizedPnlUsd != null && (
+            <div style={{ color: p.unrealizedPnlUsd >= 0 ? '#22c55e' : '#ef4444', fontSize: '13px', flexShrink: 0 }}>
+              {formatUsd(p.unrealizedPnlUsd, { signed: true })}
+            </div>
+          )}
         </div>
       ))}
     </Section>
@@ -767,18 +771,18 @@ function DetailsForm({ account, onSaved }) {
 // Replace key (D-45, D-67): same check as when the account was added. The sync carries
 // on from where it stopped, so nothing is imported twice.
 function ReplaceKeySheet({ account, onClose, onSaved }) {
-  const [apiKey, setApiKey] = useState('')
-  const [apiSecret, setApiSecret] = useState('')
+  const fields = PROVIDERS[account.provider].keyFields ?? []
+  const [values, setValues] = useState(() => Object.fromEntries(fields.map(f => [f.key, ''])))
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
 
   const save = async e => {
     e.preventDefault()
-    if (!apiKey.trim() || !apiSecret.trim()) return setError('Paste both the API key and the secret key.')
+    if (fields.some(f => !values[f.key].trim())) return setError(`Fill in all ${fields.length} fields.`)
     setSaving(true)
     setError(null)
     try {
-      await accountApi.replaceKey(account.id, { apiKey: apiKey.trim(), apiSecret: apiSecret.trim() })
+      await accountApi.replaceKey(account.id, Object.fromEntries(fields.map(f => [f.key, values[f.key].trim()])))
       await onSaved()
       onClose()
     } catch (err) {
@@ -794,14 +798,17 @@ function ReplaceKeySheet({ account, onClose, onSaved }) {
         <li>Use a key from the same {account.broker} account, or its trades will mix with this one's.</li>
       </ul>
       <form onSubmit={save} noValidate>
-        <Field label="API KEY" htmlFor="replace-key">
-          <input id="replace-key" value={apiKey} onChange={e => { setApiKey(e.target.value); setError(null) }}
-            autoComplete="off" spellCheck={false} autoCapitalize="none" style={inputStyle(false)} />
-        </Field>
-        <Field label="SECRET KEY" htmlFor="replace-secret" error={error}>
-          <input id="replace-secret" type="password" value={apiSecret} onChange={e => { setApiSecret(e.target.value); setError(null) }}
-            autoComplete="off" spellCheck={false} autoCapitalize="none" style={inputStyle(Boolean(error))} />
-        </Field>
+        {fields.map((f, i) => {
+          const last = i === fields.length - 1
+          return (
+            <Field key={f.key} label={f.label} htmlFor={`replace-${f.key}`} error={last ? error : undefined}>
+              <input id={`replace-${f.key}`} type={f.secret ? 'password' : 'text'} inputMode={f.numeric ? 'numeric' : undefined}
+                placeholder={f.placeholder} value={values[f.key]}
+                onChange={e => { const value = e.target.value; setValues(v => ({ ...v, [f.key]: value })); setError(null) }}
+                autoComplete="off" spellCheck={false} autoCapitalize="none" style={inputStyle(last && Boolean(error))} />
+            </Field>
+          )
+        })}
         <PrimaryButton type="submit" disabled={saving}>{saving ? `CHECKING WITH ${account.broker.toUpperCase()}…` : 'CHECK AND SAVE'}</PrimaryButton>
       </form>
     </Sheet>
