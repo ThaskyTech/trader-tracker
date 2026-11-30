@@ -52,9 +52,10 @@ export function accountTitle(account, accounts = []){
 // a new API type needs its own adapter in code, so it can't be added from the UI.
 //   sync: 'auto'   -> the server pulls balance, positions, trades and cash movements
 //   sync: 'manual' -> the user logs trades and cash movements; balance is calculated (D-19)
-// What can be added today (matches the server). cTrader and IBKR need their adapters
-// first (roadmap 8); until then the wizard shows them as coming soon.
-export const CREATABLE_PROVIDERS = ['BINANCE', 'EXNESS', 'MT5', 'MANUAL']
+// What can be added (matches the server). cTrader also needs the server's Open API app:
+// the wizard asks /accounts/ctrader/status and shows it as coming soon until then (D-74).
+// IBKR needs its adapter first (D-72).
+export const CREATABLE_PROVIDERS = ['BINANCE', 'EXNESS', 'CTRADER', 'MT5', 'MANUAL']
 
 export const PROVIDERS = {
   // platform: short name shown on the card's second line. null where the platform IS
